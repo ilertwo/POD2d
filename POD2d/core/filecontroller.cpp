@@ -13,6 +13,59 @@
 #include <QPainter>
 #include <QSet>
 #include <QImageReader>
+#include <QProgressDialog>
+#include <QThread>
+#include <QEventLoop>
+
+namespace {
+constexpr qint64 kWarnPixels = 16000000;
+constexpr qint64 kMaxPixels  = 100000000;
+
+template <typename F>
+void runWithProgress(QWidget *parent, const QString &text, F work) {
+    QProgressDialog dlg(text, QString(), 0, 0, parent);
+    dlg.setWindowTitle(QObject::tr("Please wait"));
+    dlg.setWindowModality(Qt::WindowModal);
+    dlg.setCancelButton(nullptr);
+    dlg.setAutoClose(false);
+    dlg.setAutoReset(false);
+    dlg.setMinimumDuration(250);
+
+    QThread *thread = QThread::create(work);
+    QEventLoop loop;
+    QObject::connect(thread, &QThread::finished, &loop, &QEventLoop::quit);
+    thread->start();
+    loop.exec();
+    thread->wait();
+    delete thread;
+}
+
+class CheckedCreateDialog : public CreateProjectDialog {
+public:
+    using CreateProjectDialog::CreateProjectDialog;
+
+    void accept() override {
+        const int w = getWidth();
+        const int h = getHeight();
+        const qint64 pixels = qint64(w) * h;
+        const double layerMb = pixels * 4.0 / (1024.0 * 1024.0);
+
+        if (pixels > kMaxPixels) {
+            QMessageBox::warning(this, QObject::tr("Canvas is too large"),
+                                 QObject::tr("%1 x %2 pixels needs about %3 MB for a single layer.\nThe maximum supported size is %4 megapixels.")
+                                     .arg(w).arg(h).arg(layerMb, 0, 'f', 0).arg(kMaxPixels / 1000000));
+            return;
+        }
+        if (pixels > kWarnPixels) {
+            const auto answer = QMessageBox::question(this, QObject::tr("Large canvas"),
+                                                      QObject::tr("%1 x %2 pixels needs about %3 MB for a single layer (more for layers, frames and undo history).\nContinue?")
+                                                          .arg(w).arg(h).arg(layerMb, 0, 'f', 0));
+            if (answer != QMessageBox::Yes) return;
+        }
+        CreateProjectDialog::accept();
+    }
+};
+}
 
 FileController::FileController(ProjectModel *model, QWidget *parentWindow, QObject *parent)
     : QObject(parent), m_model(model), m_parentWindow(parentWindow) {}
@@ -32,7 +85,7 @@ void FileController::markModified() {
 }
 
 void FileController::createProject() {
-    CreateProjectDialog dialog(m_parentWindow);
+    CheckedCreateDialog dialog(m_parentWindow);
     if (dialog.exec() == QDialog::Accepted) {
         QString newPath = dialog.getFullFilePath();
         if (newPath.isEmpty()) return;
@@ -81,16 +134,25 @@ void FileController::openProject() {
 }
 
 void FileController::loadProjectFromFile(const QString &path) {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
+    bool opened = false;
+    bool decoded = false;
+    bool isRgbLoaded = false;
+    QList<QList<QImage>> loadedFrames;
+
+    runWithProgress(m_parentWindow, tr("Opening project..."), [&]() {
+        QFile file(path);
+        opened = file.open(QIODevice::ReadOnly);
+        if (!opened) return;
+        const QByteArray data = file.readAll();
+        file.close();
+        decoded = ProjectModel::decodeProjectData(data, isRgbLoaded, loadedFrames);
+    });
+
+    if (!opened) {
         QMessageBox::warning(m_parentWindow, "Error", "Failed to open the file!");
         return;
     }
-
-    const QByteArray data = file.readAll();
-    file.close();
-
-    if (!m_model->loadProjectData(data)) {
+    if (!decoded || !m_model->applyLoadedData(isRgbLoaded, loadedFrames)) {
         QMessageBox::warning(m_parentWindow, "Error", "The project file is corrupted or has an invalid format!");
         return;
     }
@@ -144,12 +206,19 @@ void FileController::saveProject() {
         return;
     }
 
-    if (m_currentFilePath.endsWith(".png", Qt::CaseInsensitive)) {
-        QImage img = m_model->getFlattenedImage();
+    const QString targetPath = m_currentFilePath;
 
+    if (targetPath.endsWith(".png", Qt::CaseInsensitive)) {
+        QColor monoColor = Qt::white;
         if (!m_model->getIsRGB()) {
-            QColor monoColor = m_parentWindow->findChild<PixelCanvas*>("canvasWidget")->getMonoDisplayColor();
-            if (monoColor != Qt::white) {
+            monoColor = m_parentWindow->findChild<PixelCanvas*>("canvasWidget")->getMonoDisplayColor();
+        }
+
+        bool pngOk = false;
+        runWithProgress(m_parentWindow, tr("Saving image..."), [&]() {
+            QImage img = m_model->getFlattenedImage();
+
+            if (!m_model->getIsRGB() && monoColor != Qt::white) {
                 img = img.convertToFormat(QImage::Format_ARGB32);
                 const QRgb whiteRgb = qRgba(255, 255, 255, 255);
                 const QRgb targetRgb = monoColor.rgba();
@@ -162,21 +231,34 @@ void FileController::saveProject() {
                     }
                 }
             }
-        }
+            pngOk = img.save(targetPath, "PNG");
+        });
 
-        if (!img.save(m_currentFilePath, "PNG")) {
+        if (!pngOk) {
             QMessageBox::critical(m_parentWindow, tr("Error"), tr("Failed to save PNG file."));
             return;
         }
     } else {
-        QByteArray projectData = m_model->saveProjectData();
-        QFile file(m_currentFilePath);
-        if (!file.open(QIODevice::WriteOnly)) {
+        bool opened = false;
+        bool written = false;
+
+        runWithProgress(m_parentWindow, tr("Saving project..."), [&]() {
+            const QByteArray projectData = m_model->saveProjectData();   // стиснення зображень — найдовший крок
+            QFile file(targetPath);
+            opened = file.open(QIODevice::WriteOnly);
+            if (!opened) return;
+            written = (file.write(projectData) == projectData.size());
+            file.close();
+        });
+
+        if (!opened) {
             QMessageBox::critical(m_parentWindow, tr("Error"), tr("Failed to save the file. Check access permissions."));
             return;
         }
-        file.write(projectData);
-        file.close();
+        if (!written) {
+            QMessageBox::critical(m_parentWindow, tr("Error"), tr("Failed to write the file. Check free disk space."));
+            return;
+        }
     }
 
     m_isModified = false;
@@ -186,15 +268,34 @@ void FileController::saveProject() {
 }
 
 void FileController::openPngAsProject(const QString &path) {
-    QImageReader reader(path);
-    reader.setAutoTransform(true);
-
     QList<QImage> frames;
-    while (true) {
-        QImage frame = reader.read();
-        if (frame.isNull()) break;
-        frames.append(frame.convertToFormat(QImage::Format_ARGB32));
-    }
+    bool isRgbMode = true;
+
+    runWithProgress(m_parentWindow, tr("Loading image..."), [&]() {
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+
+        while (true) {
+            QImage frame = reader.read();
+            if (frame.isNull()) break;
+            frames.append(frame.convertToFormat(QImage::Format_ARGB32));
+        }
+        if (frames.isEmpty()) return;
+
+        QSet<QRgb> uniqueColors;
+        for (const QImage &f : frames) {
+            for (int y = 0; y < f.height(); ++y) {
+                const QRgb *line = reinterpret_cast<const QRgb*>(f.constScanLine(y));
+                for (int x = 0; x < f.width(); ++x) {
+                    uniqueColors.insert(line[x]);
+                    if (uniqueColors.size() > 2) break;
+                }
+                if (uniqueColors.size() > 2) break;
+            }
+            if (uniqueColors.size() > 2) break;
+        }
+        if (uniqueColors.size() <= 2) isRgbMode = false;
+    });
 
     if (frames.isEmpty()) {
         QMessageBox::warning(m_parentWindow, "Error", "Failed to load the image!");
@@ -202,21 +303,11 @@ void FileController::openPngAsProject(const QString &path) {
     }
 
     QImage img = frames.first();
-    bool isRgbMode = true;
-    QSet<QRgb> uniqueColors;
-
-    for (const QImage &f : frames) {
-        for (int y = 0; y < f.height(); ++y) {
-            const QRgb *line = reinterpret_cast<const QRgb*>(f.constScanLine(y));
-            for (int x = 0; x < f.width(); ++x) {
-                uniqueColors.insert(line[x]);
-                if (uniqueColors.size() > 2) break;
-            }
-            if (uniqueColors.size() > 2) break;
-        }
-        if (uniqueColors.size() > 2) break;
+    if (qint64(img.width()) * img.height() > kMaxPixels) {
+        QMessageBox::warning(m_parentWindow, tr("Image is too large"),
+                             tr("The image is larger than %1 megapixels and cannot be opened.").arg(kMaxPixels / 1000000));
+        return;
     }
-    if (uniqueColors.size() <= 2) isRgbMode = false;
 
     m_currentFilePath = path.endsWith(".gif", Qt::CaseInsensitive) ? QString() : path;
     m_currentProjectName = QFileInfo(path).baseName();

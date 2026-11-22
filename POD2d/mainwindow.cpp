@@ -138,7 +138,7 @@ void MainWindow::setupToolsFlow() {
 
 void MainWindow::refreshMiniMap() {
     if (!projectModel) return;
-    const QImage img = projectModel->getFlattenedImage();
+    const QImage img = projectModel->getPreviewImage();
     if (img.isNull()) return;
 
     QSize target = ui->miniCanvasWidget->size();
@@ -395,7 +395,7 @@ void MainWindow::connectMiniCanvas() {
 
     miniCanvas->setAlignment(Qt::AlignCenter);
 
-    QImage initialImg = projectModel->applyBackground(projectModel->getFlattenedImage());
+    QImage initialImg = projectModel->applyBackground(projectModel->getPreviewImage());
     QPixmap initialPixmap = QPixmap::fromImage(initialImg).scaled(
         QSize(140, 90).expandedTo(miniCanvas->size().boundedTo(QSize(400, 300))),
         Qt::KeepAspectRatio,
@@ -1046,7 +1046,7 @@ void MainWindow::updateUIProportions(int projWidth, int projHeight) {
     ui->framesListWidget->rebuildList();
     ui->layersListWidget->rebuildList();
 
-    QImage currentImg = projectModel->getFlattenedImage();
+    QImage currentImg = projectModel->getPreviewImage();
     if (!currentImg.isNull()) {
         QImage bgImg = projectModel->applyBackground(currentImg);
         QPixmap pixmap = QPixmap::fromImage(bgImg).scaled(

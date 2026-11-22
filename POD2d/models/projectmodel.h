@@ -27,6 +27,7 @@ struct HistoryStep {
     int layerIndex;
     QImage previousState;
     QImage newState;
+    QRect  dirty;
 
     // isStructuralChange = true
     QList<Frame> oldFrames;
@@ -71,6 +72,8 @@ public:
     QImage& getActiveLayerImage();
     const QList<QImage>& getCurrentLayers() const;
     QImage getFlattenedImage() const;
+    QImage getPreviewImage() const;
+    bool   isLargeImage() const;
     QImage getFlattenedFrame(int index) const;
     QImage getFrameThumbnail(int index) const;
     QImage getLayerThumbnail(int index) const;
@@ -94,6 +97,8 @@ public:
     void redo();
     QByteArray saveProjectData() const;
     bool loadProjectData(const QByteArray &data);
+    static bool decodeProjectData(const QByteArray &data, bool &isRGBOut, QList<QList<QImage>> &framesOut);
+    bool applyLoadedData(bool isRGBIn, const QList<QList<QImage>> &framesData);
 
     // 6. ANIMATION AND UI
     bool isPlaying() const;
@@ -127,6 +132,7 @@ signals:
 private:
     Frame createDefaultFrame() const;
     QImage applyTint(const QImage &source) const;
+    QImage flattenScaled(int frameIndex, const QSize &maxSize, int onlyLayer = -1) const;
 
     // Configuration constants
     int maxFrames = 64;

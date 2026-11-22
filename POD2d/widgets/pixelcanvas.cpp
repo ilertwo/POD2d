@@ -168,7 +168,6 @@ void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
 
     QColor drawColor;
 
-    // 1. Спочатку визначаємо базовий колір
     if (currentTool == DrawTool::Eraser) {
         drawColor = Qt::transparent;
     } else {
@@ -434,7 +433,7 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
                         QColor mirrorTarget = layerImg.pixelColor(mx, y);
                         if (mirrorTarget != replacementColor) {
                             if (currentTool == DrawTool::Fill) PaintTools::floodFill(layerImg, mx, y, mirrorTarget, replacementColor);
-                            else PaintTools::floodFillDithering(layerImg, mx, y, mirrorTarget, replacementColor, brushSize); // Додали brushSize!
+                            else PaintTools::floodFillDithering(layerImg, mx, y, mirrorTarget, replacementColor, brushSize);
                         }
                     }
                 }
@@ -602,8 +601,6 @@ void PixelCanvas::resizeEvent(QResizeEvent *event) {
 }
 
 void PixelCanvas::paintEvent(QPaintEvent *event) {
-    Q_UNUSED(event);
-
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, false);
     painter.save();
@@ -611,58 +608,72 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
     painter.translate(offset);
     painter.scale(scaleFactor, scaleFactor);
 
-    if (m_bgStyle == "Solid Black") {
-        painter.fillRect(0, 0, canvasWidth, canvasHeight, Qt::black);
-    }
-    else if (m_bgStyle == "Solid White") {
-        painter.fillRect(0, 0, canvasWidth, canvasHeight, Qt::white);
-    }
-    else {
-        const int checkerSize = 4;
-        for (int y = 0; y < canvasHeight; y += checkerSize) {
-            for (int x = 0; x < canvasWidth; x += checkerSize) {
-                QColor color = ((x / checkerSize + y / checkerSize) % 2 == 0)
-                ? QColor(150, 150, 150)
-                : QColor(100, 100, 100);
-                int w = qMin(checkerSize, canvasWidth - x);
-                int h = qMin(checkerSize, canvasHeight - y);
-                painter.fillRect(x, y, w, h, color);
-            }
+    const QRect dirty = event->rect();
+    const QRectF dirtyCanvas((dirty.left() - offset.x()) / scaleFactor,
+                             (dirty.top()  - offset.y()) / scaleFactor,
+                             dirty.width()  / scaleFactor,
+                             dirty.height() / scaleFactor);
+    const QRect visible = dirtyCanvas.toAlignedRect()
+                              .adjusted(-1, -1, 1, 1)
+                              .intersected(QRect(0, 0, canvasWidth, canvasHeight));
+
+    if (!visible.isEmpty()) {
+        if (m_bgStyle == "Solid Black") {
+            painter.fillRect(visible, Qt::black);
         }
-    }
-
-    if (m_model) {
-        const QList<QImage> &currentLayers = m_model->getCurrentLayers();
-        const int activeIdx = m_model->getCurrentLayerIndex();
-
-        for (int i = 0; i < currentLayers.size(); ++i) {
-            QImage layerToDraw = currentLayers[i];
-
-            if (!m_model->getIsRGB() && m_monoColor != Qt::white) {
-                layerToDraw = layerToDraw.convertToFormat(QImage::Format_ARGB32);
-                const QRgb whiteRgb = qRgba(255, 255, 255, 255);
-                const QRgb targetRgb = m_monoColor.rgba();
-
-                for (int y = 0; y < layerToDraw.height(); ++y) {
-                    QRgb *line = reinterpret_cast<QRgb*>(layerToDraw.scanLine(y));
-                    for (int x = 0; x < layerToDraw.width(); ++x) {
-                        if (line[x] == whiteRgb) {
-                            line[x] = targetRgb;
-                        }
-                    }
+        else if (m_bgStyle == "Solid White") {
+            painter.fillRect(visible, Qt::white);
+        }
+        else {
+            const int checkerSize = 4;
+            const int x0 = (visible.left() / checkerSize) * checkerSize;
+            const int y0 = (visible.top()  / checkerSize) * checkerSize;
+            for (int y = y0; y <= visible.bottom(); y += checkerSize) {
+                for (int x = x0; x <= visible.right(); x += checkerSize) {
+                    const QColor color = ((x / checkerSize + y / checkerSize) % 2 == 0)
+                    ? QColor(150, 150, 150)
+                    : QColor(100, 100, 100);
+                    const int w = qMin(checkerSize, canvasWidth - x);
+                    const int h = qMin(checkerSize, canvasHeight - y);
+                    painter.fillRect(x, y, w, h, color);
                 }
             }
+        }
 
-            if (i < activeIdx) {
-                const int distance = activeIdx - i;
-                const double opacity = qMax(0.1, 1.0 - (distance * 0.3));
-                painter.setOpacity(opacity);
-            } else if (i == activeIdx) {
-                painter.setOpacity(1.0);
-            } else {
-                continue;
+        if (m_model) {
+            const QList<QImage> &currentLayers = m_model->getCurrentLayers();
+            const int activeIdx = m_model->getCurrentLayerIndex();
+            const bool recolorMono = !m_model->getIsRGB() && m_monoColor != Qt::white;
+
+            for (int i = 0; i < currentLayers.size(); ++i) {
+                if (i < activeIdx) {
+                    const int distance = activeIdx - i;
+                    painter.setOpacity(qMax(0.1, 1.0 - (distance * 0.3)));
+                } else if (i == activeIdx) {
+                    painter.setOpacity(1.0);
+                } else {
+                    continue;
+                }
+
+                const QImage &src = currentLayers[i];
+                const QRect srcRect = visible.intersected(src.rect());
+                if (srcRect.isEmpty()) continue;
+
+                if (recolorMono) {
+                    QImage part = src.copy(srcRect).convertToFormat(QImage::Format_ARGB32);
+                    const QRgb whiteRgb  = qRgba(255, 255, 255, 255);
+                    const QRgb targetRgb = m_monoColor.rgba();
+                    for (int y = 0; y < part.height(); ++y) {
+                        QRgb *line = reinterpret_cast<QRgb*>(part.scanLine(y));
+                        for (int x = 0; x < part.width(); ++x) {
+                            if (line[x] == whiteRgb) line[x] = targetRgb;
+                        }
+                    }
+                    painter.drawImage(srcRect.topLeft(), part);
+                } else {
+                    painter.drawImage(srcRect.topLeft(), src, srcRect);
+                }
             }
-            painter.drawImage(0, 0, layerToDraw);
         }
     }
 
@@ -738,15 +749,20 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
         painter.setClipping(false);
     }
 
-    if (m_showGrid && scaleFactor >= 4.0) {
+    if (m_showGrid && scaleFactor >= 4.0 && !visible.isEmpty()) {
         QPen gridPen(m_gridColor);
         gridPen.setCosmetic(true);
         painter.setPen(gridPen);
 
+        const int left   = visible.left();
+        const int top    = visible.top();
+        const int right  = visible.right()  + 1;
+        const int bottom = visible.bottom() + 1;
+
         QVector<QLine> gridLines;
-        gridLines.reserve(canvasWidth + canvasHeight + 2);
-        for (int i = 0; i <= canvasWidth; ++i) gridLines.append(QLine(i, 0, i, canvasHeight));
-        for (int i = 0; i <= canvasHeight; ++i) gridLines.append(QLine(0, i, canvasWidth, i));
+        gridLines.reserve((right - left + 1) + (bottom - top + 1));
+        for (int i = left; i <= right; ++i)  gridLines.append(QLine(i, top, i, bottom));
+        for (int j = top;  j <= bottom; ++j) gridLines.append(QLine(left, j, right, j));
 
         painter.drawLines(gridLines);
     }

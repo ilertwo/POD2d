@@ -6,6 +6,34 @@
 #include <QTimer>
 #include <QtGlobal>
 #include <QIODevice>
+#include <QDataStream>
+#include <cstring>
+
+namespace {
+constexpr qint64 kLargeImagePixels = 1000000;
+constexpr int    kPreviewMaxSide   = 512;
+
+QRect changedBounds(const QImage &a, const QImage &b) {
+    const int w = a.width(), h = a.height();
+    const int bytesPerLine = w * 4;
+    int top = -1, bottom = -1, left = w, right = -1;
+    for (int y = 0; y < h; ++y) {
+        const uchar *la = a.constScanLine(y);
+        const uchar *lb = b.constScanLine(y);
+        if (std::memcmp(la, lb, size_t(bytesPerLine)) == 0) continue;
+        if (top < 0) top = y;
+        bottom = y;
+        const QRgb *pa = reinterpret_cast<const QRgb *>(la);
+        const QRgb *pb = reinterpret_cast<const QRgb *>(lb);
+        int x0 = 0;      while (pa[x0] == pb[x0]) ++x0;
+        int x1 = w - 1;  while (pa[x1] == pb[x1]) --x1;
+        left  = qMin(left, x0);
+        right = qMax(right, x1);
+    }
+    if (top < 0) return QRect();
+    return QRect(QPoint(left, top), QPoint(right, bottom));
+}
+}
 
 ProjectModel::ProjectModel(QObject *parent)
     : QObject(parent),
@@ -124,7 +152,7 @@ void ProjectModel::deleteCurrentFrame() {
 
     emit framesListChanged();
     emit frameChanged(currentFrameIndex);
-    emit imageChanged(getFlattenedImage());
+    emit imageChanged(getPreviewImage());
     emit layersListChanged();
     emit activeLayerChanged(getCurrentLayerIndex());
 }
@@ -146,7 +174,7 @@ void ProjectModel::setCurrentFrame(int index) {
     }
 
     emit frameChanged(currentFrameIndex);
-    emit imageChanged(getFlattenedImage());
+    emit imageChanged(getPreviewImage());
     emit layersListChanged();
     emit activeLayerChanged(getCurrentLayerIndex());
 }
@@ -302,7 +330,7 @@ void ProjectModel::addLayer() {
 
     emit layersListChanged();
     emit activeLayerChanged(getCurrentLayerIndex());
-    emit imageChanged(getFlattenedImage());
+    emit imageChanged(getPreviewImage());
 }
 
 void ProjectModel::deleteCurrentLayer() {
@@ -325,7 +353,7 @@ void ProjectModel::deleteCurrentLayer() {
 
     emit layersListChanged();
     emit activeLayerChanged(getCurrentLayerIndex());
-    emit imageChanged(getFlattenedImage());
+    emit imageChanged(getPreviewImage());
 }
 
 int ProjectModel::getCurrentLayerIndex() const {
@@ -368,7 +396,7 @@ void ProjectModel::toggleLayerVisibility(int index) {
     if (!frames.isEmpty() && index >= 0 && index < frames[currentFrameIndex].layerVisibility.size()) {
         frames[currentFrameIndex].layerVisibility[index] = !frames[currentFrameIndex].layerVisibility[index];
         emit layersListChanged();
-        emit imageChanged(getFlattenedImage());
+        emit imageChanged(getPreviewImage());
     }
 }
 
@@ -421,11 +449,50 @@ QImage ProjectModel::getFlattenedFrame(int index) const {
     return applyTint(result);
 }
 
+bool ProjectModel::isLargeImage() const {
+    return qint64(CANVAS_WIDTH) * CANVAS_HEIGHT > kLargeImagePixels;
+}
+
+QImage ProjectModel::flattenScaled(int frameIndex, const QSize &maxSize, int onlyLayer) const {
+    QSize target = QSize(CANVAS_WIDTH, CANVAS_HEIGHT).scaled(maxSize, Qt::KeepAspectRatio);
+    target = target.expandedTo(QSize(1, 1));
+
+    QImage result(target, QImage::Format_ARGB32);
+    result.fill(Qt::transparent);
+    if (frameIndex < 0 || frameIndex >= frames.size()) return result;
+
+    QPainter painter(&result);
+    const Frame &f = frames[frameIndex];
+    for (int i = 0; i < f.layers.size(); ++i) {
+        if (onlyLayer >= 0) {
+            if (i != onlyLayer) continue;
+        } else if (!f.layerVisibility[i]) {
+            continue;
+        }
+        painter.drawImage(QRect(QPoint(0, 0), target), f.layers[i]);
+    }
+    painter.end();
+    return result;
+}
+
+QImage ProjectModel::getPreviewImage() const {
+    if (!isLargeImage()) return getFlattenedImage();
+    return applyTint(flattenScaled(currentFrameIndex, QSize(kPreviewMaxSide, kPreviewMaxSide)));
+}
+
 QImage ProjectModel::getFrameThumbnail(int index) const {
+    if (isLargeImage()) {
+        return applyBackground(applyTint(flattenScaled(index, QSize(kPreviewMaxSide, kPreviewMaxSide))));
+    }
     return applyBackground(getFlattenedFrame(index));
 }
 
 QImage ProjectModel::getLayerThumbnail(int index) const {
+    if (isLargeImage()) {
+        return applyBackground(applyTint(
+            flattenScaled(currentFrameIndex, QSize(kPreviewMaxSide, kPreviewMaxSide), index)));
+    }
+
     QImage result(CANVAS_WIDTH, CANVAS_HEIGHT, QImage::Format_ARGB32);
     result.fill(Qt::transparent);
 
@@ -514,7 +581,7 @@ void ProjectModel::commitImageToCurrentLayer(const QPoint &pos, const QImage &im
     p.drawImage(pos, image);
 
     saveHistoryStep(previousState);
-    emit imageChanged(getFlattenedImage());
+    emit imageChanged(getPreviewImage());
 }
 
 void ProjectModel::clearRectOnCurrentLayer(const QRect &rect) {
@@ -561,8 +628,13 @@ void ProjectModel::setMaxHistorySteps(int limit){
 
 void ProjectModel::saveHistoryStep(const QImage &previousState) {
     QImage currentState = getActiveLayerImage();
-
-    if (previousState == currentState) {
+    QRect dirty;
+    if (isLargeImage()
+        && previousState.size() == currentState.size()
+        && previousState.depth() == 32 && currentState.depth() == 32) {
+        dirty = changedBounds(previousState, currentState);
+        if (dirty.isNull()) return;
+    } else if (previousState == currentState) {
         return;
     }
 
@@ -574,8 +646,9 @@ void ProjectModel::saveHistoryStep(const QImage &previousState) {
     step.isStructuralChange = false;
     step.frameIndex = currentFrameIndex;
     step.layerIndex = getCurrentLayerIndex();
-    step.previousState = previousState;
-    step.newState = currentState;
+    step.dirty = dirty;
+    step.previousState = dirty.isValid() ? previousState.copy(dirty) : previousState;
+    step.newState      = dirty.isValid() ? currentState.copy(dirty)  : currentState;
 
     history.append(step);
     historyIndex++;
@@ -626,7 +699,14 @@ void ProjectModel::undo() {
         frames = step.oldFrames;
         currentFrameIndex = step.oldCurrentFrame;
     } else {
-        frames[step.frameIndex].layers[step.layerIndex] = step.previousState;
+        QImage &layer = frames[step.frameIndex].layers[step.layerIndex];
+        if (step.dirty.isValid()) {
+            QPainter p(&layer);
+            p.setCompositionMode(QPainter::CompositionMode_Source);
+            p.drawImage(step.dirty.topLeft(), step.previousState);
+        } else {
+            layer = step.previousState;
+        }
         currentFrameIndex = step.frameIndex;
         frames[currentFrameIndex].activeLayerIndex = step.layerIndex;
     }
@@ -649,7 +729,14 @@ void ProjectModel::redo() {
         frames = step.newFrames;
         currentFrameIndex = step.newCurrentFrame;
     } else {
-        frames[step.frameIndex].layers[step.layerIndex] = step.newState;
+        QImage &layer = frames[step.frameIndex].layers[step.layerIndex];
+        if (step.dirty.isValid()) {
+            QPainter p(&layer);
+            p.setCompositionMode(QPainter::CompositionMode_Source);
+            p.drawImage(step.dirty.topLeft(), step.newState);
+        } else {
+            layer = step.newState;
+        }
         currentFrameIndex = step.frameIndex;
         frames[currentFrameIndex].activeLayerIndex = step.layerIndex;
     }
@@ -660,25 +747,27 @@ void ProjectModel::redo() {
     emit canRedoChanged(historyIndex + 1 < history.size());
 }
 
-bool ProjectModel::loadProjectData(const QByteArray &data) {
+bool ProjectModel::decodeProjectData(const QByteArray &data, bool &isRGBOut, QList<QList<QImage>> &framesOut) {
     QDataStream stream(data);
 
     QString header;
     stream >> header;
 
     if (header == "POD2D_V2") {
-        stream >> isRGB;
+        stream >> isRGBOut;
     } else {
-        isRGB = false;
+        isRGBOut = false;
         stream.device()->seek(0);
     }
 
-    QList<QList<QImage>> loadedFramesData;
-    stream >> loadedFramesData;
+    stream >> framesOut;
+    return stream.status() == QDataStream::Ok && !framesOut.isEmpty();
+}
 
-    if (stream.status() != QDataStream::Ok || loadedFramesData.isEmpty()) {
-        return false;
-    }
+bool ProjectModel::applyLoadedData(bool isRGBIn, const QList<QList<QImage>> &loadedFramesData) {
+    if (loadedFramesData.isEmpty()) return false;
+
+    isRGB = isRGBIn;
 
     frames.clear();
     frames.reserve(loadedFramesData.size());
@@ -695,6 +784,8 @@ bool ProjectModel::loadProjectData(const QByteArray &data) {
     currentFrameIndex = 0;
     if (!frames.isEmpty() && !frames[0].layers.isEmpty()) {
         frames[0].activeLayerIndex = 0;
+        CANVAS_WIDTH  = frames[0].layers[0].width();
+        CANVAS_HEIGHT = frames[0].layers[0].height();
     }
 
     history.clear();
@@ -702,7 +793,7 @@ bool ProjectModel::loadProjectData(const QByteArray &data) {
 
     loadSettings();
 
-    emit imageChanged(getFlattenedImage());
+    emit imageChanged(getPreviewImage());
     emit frameChanged(currentFrameIndex);
     emit layersListChanged();
     emit activeLayerChanged(getCurrentLayerIndex());
@@ -711,6 +802,13 @@ bool ProjectModel::loadProjectData(const QByteArray &data) {
     emit canRedoChanged(historyIndex + 1 < history.size());
 
     return true;
+}
+
+bool ProjectModel::loadProjectData(const QByteArray &data) {
+    bool rgb = false;
+    QList<QList<QImage>> loaded;
+    if (!decodeProjectData(data, rgb, loaded)) return false;
+    return applyLoadedData(rgb, loaded);
 }
 
 QByteArray ProjectModel::saveProjectData() const {
@@ -761,7 +859,7 @@ void ProjectModel::onPlayTimerTick() {
 }
 
 void ProjectModel::notifyImageChanged() {
-    emit imageChanged(getFlattenedImage());
+    emit imageChanged(getPreviewImage());
     emit layerThumbnailUpdated(getCurrentLayerIndex());
 }
 
@@ -769,7 +867,7 @@ void ProjectModel::syncUIAfterHistoryStep() {
     emit framesListChanged();
     emit forceUIFrameSelection(currentFrameIndex);
     emit forceUILayerSelection(getCurrentLayerIndex());
-    emit imageChanged(getFlattenedImage());
+    emit imageChanged(getPreviewImage());
     emit frameChanged(currentFrameIndex);
     emit activeLayerChanged(getCurrentLayerIndex());
     emit layersListChanged();
