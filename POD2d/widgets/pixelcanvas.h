@@ -143,6 +143,19 @@ private:
     bool m_liftedFromCurrentLayer = false;
     DrawTool m_returnSelectionTool = DrawTool::Select;
     bool m_hasReturnSelectionTool = false;
+
+    int m_curveStage = 0;
+    QPoint m_curveP0;
+    QPoint m_curveP1;
+    QPoint m_curveP2;
+    QPoint m_curveP3;
+    QColor m_activeDrawColor;
+
+    bool m_isPreviewingShape = false;
+    QPoint m_previewEndPoint;
+
+    void drawBezierCurve(QImage &target, QPoint p0, QPoint p1, QPoint p2, QPoint p3, const QColor &color, int size);
+    void commitCurve();
 };
 
 #endif // PIXELCANVAS_H

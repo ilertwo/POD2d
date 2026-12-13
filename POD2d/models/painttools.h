@@ -17,7 +17,7 @@ public:
 
     static void drawLine(QImage &image, const QPoint &start, const QPoint &end, const QColor &color, int brushSize);
     static void drawRect(QImage &image, const QPoint &start, const QPoint &end, const QColor &color, int brushSize);
-    static void drawCircle(QImage &image, const QPoint &start, const QPoint &end, const QColor &color, int brushSize);
+    static void drawCircle(QImage &img, QPoint p1, QPoint p2, const QColor &color, int size);
 
     static void lightenBrush(QImage &image, int centerX, int centerY, int brushSize, bool darken);
 };

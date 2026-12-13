@@ -315,28 +315,23 @@ void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
         break;
     }
 
+    case DrawTool::BrokenLine:
+        if (m_curveStage == 1) {
+            m_curveP3 = currentPoint;
+            m_curveP1 = m_curveP0;
+            m_curveP2 = m_curveP3;
+        } else if (m_curveStage == 2) {
+            m_curveP1 = currentPoint;
+            m_curveP2 = currentPoint;
+        } else if (m_curveStage == 3) {
+            m_curveP2 = currentPoint;
+        }
+        break;
+
     case DrawTool::Line:
-        layerImg = tempState;
-        PaintTools::drawLine(layerImg, startPoint, currentPoint, drawColor, brushSize);
-        if (m_verticalMirror) {
-            PaintTools::drawLine(layerImg, getMirroredPoint(startPoint), getMirroredPoint(currentPoint), drawColor, brushSize);
-        }
-        break;
-
     case DrawTool::Rectangle:
-        layerImg = tempState;
-        PaintTools::drawRect(layerImg, startPoint, currentPoint, drawColor, brushSize);
-        if (m_verticalMirror) {
-            PaintTools::drawRect(layerImg, getMirroredPoint(startPoint), getMirroredPoint(currentPoint), drawColor, brushSize);
-        }
-        break;
-
     case DrawTool::Circle:
-        layerImg = tempState;
-        PaintTools::drawCircle(layerImg, startPoint, currentPoint, drawColor, brushSize);
-        if (m_verticalMirror) {
-            PaintTools::drawCircle(layerImg, getMirroredPoint(startPoint), getMirroredPoint(currentPoint), drawColor, brushSize);
-        }
+        m_previewEndPoint = currentPoint;
         break;
 
     default:
@@ -367,7 +362,9 @@ void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
         update();
     }
 
-    m_model->notifyImageChanged();
+    if (!m_isPreviewingShape) {
+        m_model->notifyImageChanged();
+    }
 }
 
 void PixelCanvas::mousePressEvent(QMouseEvent *event) {
@@ -469,7 +466,9 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
 
     if (!m_model) return;
 
-    tempState = m_model->getActiveLayerImage().copy();
+    if (currentTool != DrawTool::BrokenLine || m_curveStage == 0) {
+        tempState = m_model->getActiveLayerImage().copy();
+    }
     startPoint = currentPos;
     isDrawing = true;
 
@@ -530,12 +529,25 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
     }
 
     if (currentTool == DrawTool::BrokenLine) {
-        if (lastPoint.x() != -1) {
-            PaintTools::drawLine(layerImg, lastPoint, startPoint, replacementColor, brushSize);
-            m_model->saveHistoryStep(tempState);
+        m_activeDrawColor = replacementColor;
+
+        if (m_curveStage == 0) {
+            tempState = m_model->getActiveLayerImage().copy();
+            m_curveP0 = currentPos;
+            m_curveP1 = currentPos;
+            m_curveP2 = currentPos;
+            m_curveP3 = currentPos;
+            m_curveStage = 1;
+            m_isPreviewingShape = true;
+            isDrawing = true;
+        } else if (m_curveStage == 2) {
+            m_curveP1 = currentPos;
+            m_curveP2 = currentPos;
+            isDrawing = true;
+        } else if (m_curveStage == 3) {
+            m_curveP2 = currentPos;
+            isDrawing = true;
         }
-        lastPoint = startPoint;
-        m_model->notifyImageChanged();
         update();
         return;
     }
@@ -595,7 +607,15 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
     }
 
     lastPoint = currentPos;
-    mouseMoveEvent(event);
+
+    if (currentTool == DrawTool::Line || currentTool == DrawTool::Rectangle || currentTool == DrawTool::Circle) {
+        m_activeDrawColor = replacementColor;
+        m_previewEndPoint = currentPos;
+        m_isPreviewingShape = true;
+        lastPoint = currentPos;
+        update();
+        return;
+    }
 }
 
 void PixelCanvas::mouseReleaseEvent(QMouseEvent *event) {
@@ -657,7 +677,42 @@ void PixelCanvas::mouseReleaseEvent(QMouseEvent *event) {
         return;
     }
 
-    else if (m_model) {
+    if (currentTool == DrawTool::BrokenLine) {
+        isDrawing = false;
+        if (m_curveStage == 1) {
+            m_curveStage = 2;
+            update();
+        } else if (m_curveStage == 2) {
+            m_curveStage = 3;
+            update();
+        } else if (m_curveStage == 3) {
+            commitCurve();
+        }
+        return;
+    }
+
+    if (m_model) {
+        if (m_isPreviewingShape) {
+            QImage &layerImg = m_model->getActiveLayerImage();
+            if (currentTool == DrawTool::Line) {
+                PaintTools::drawLine(layerImg, startPoint, m_previewEndPoint, m_activeDrawColor, brushSize);
+                if (m_verticalMirror) {
+                    PaintTools::drawLine(layerImg, getMirroredPoint(startPoint), getMirroredPoint(m_previewEndPoint), m_activeDrawColor, brushSize);
+                }
+            } else if (currentTool == DrawTool::Rectangle) {
+                PaintTools::drawRect(layerImg, startPoint, m_previewEndPoint, m_activeDrawColor, brushSize);
+                if (m_verticalMirror) {
+                    PaintTools::drawRect(layerImg, getMirroredPoint(startPoint), getMirroredPoint(m_previewEndPoint), m_activeDrawColor, brushSize);
+                }
+            } else if (currentTool == DrawTool::Circle) {
+                PaintTools::drawCircle(layerImg, startPoint, m_previewEndPoint, m_activeDrawColor, brushSize);
+                if (m_verticalMirror) {
+                    PaintTools::drawCircle(layerImg, getMirroredPoint(startPoint), getMirroredPoint(m_previewEndPoint), m_activeDrawColor, brushSize);
+                }
+            }
+            m_isPreviewingShape = false;
+        }
+
         if ((currentTool == DrawTool::Brush || currentTool == DrawTool::Eraser || currentTool == DrawTool::Lighten) &&
             (qint64(canvasWidth) * canvasHeight > 65536)) {
             QImage &layerImg = m_model->getActiveLayerImage();
@@ -717,7 +772,9 @@ void PixelCanvas::mouseReleaseEvent(QMouseEvent *event) {
 
     isDrawing = false;
     update();
-    m_model->notifyImageChanged();
+    if (m_model) {
+        m_model->notifyImageChanged();
+    }
 }
 
 void PixelCanvas::resizeEvent(QResizeEvent *event) {
@@ -768,10 +825,8 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
             painter.fillRect(visible, Qt::white);
         } else {
             if (scaleFactor >= 2.0) {
-                // При наближенні: шахматка прив'язана до сітки пікселів полотна,
-                // але клітинка має розмір 4x4 (або 8x8) пікселі полотна, а не 1x1
                 static const QBrush canvasCheckerBrush = []() {
-                    constexpr int cell = 4; // зміни на 8, якщо хочеш ще більші квадрати
+                    constexpr int cell = 4;
                     QPixmap tile(cell * 2, cell * 2);
                     tile.fill(QColor(100, 100, 100));
                     QPainter q(&tile);
@@ -781,7 +836,6 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
                 }();
                 painter.fillRect(visible, canvasCheckerBrush);
             } else {
-                // При віддаленні (малий зум): екранна шахматка 8x8 px (як раніше)
                 static const QBrush screenCheckerBrush = []() {
                     constexpr int cell = 8;
                     QPixmap tile(cell * 2, cell * 2);
@@ -858,6 +912,49 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
                 }
             }
         }
+    }
+
+    if (m_isPreviewingShape && !visible.isEmpty()) {
+        QColor previewColor = m_activeDrawColor;
+        if (m_model && !m_model->getIsRGB() && previewColor == Qt::white) {
+            previewColor = m_monoColor;
+        }
+
+        painter.save();
+        painter.setClipRect(0, 0, canvasWidth, canvasHeight);
+
+        QPen previewPen(previewColor, brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(previewPen);
+        painter.setBrush(Qt::NoBrush);
+
+        auto drawShapePreview = [&](bool mirrored) {
+            auto mapPt = [&](const QPoint &pt) -> QPointF {
+                const QPoint p = mirrored ? getMirroredPoint(pt) : pt;
+                return QPointF(p.x() + 0.5, p.y() + 0.5);
+            };
+
+            if (currentTool == DrawTool::BrokenLine && m_curveStage > 0) {
+                QPainterPath path;
+                path.moveTo(mapPt(m_curveP0));
+                path.cubicTo(mapPt(m_curveP1), mapPt(m_curveP2), mapPt(m_curveP3));
+                painter.drawPath(path);
+            } else if (currentTool == DrawTool::Line) {
+                painter.drawLine(mapPt(startPoint), mapPt(m_previewEndPoint));
+            } else if (currentTool == DrawTool::Rectangle) {
+                QRectF r(mapPt(startPoint), mapPt(m_previewEndPoint));
+                painter.drawRect(r.normalized());
+            } else if (currentTool == DrawTool::Circle) {
+                QRectF r(mapPt(startPoint), mapPt(m_previewEndPoint));
+                painter.drawEllipse(r.normalized());
+            }
+        };
+
+        drawShapePreview(false);
+        if (m_verticalMirror) {
+            drawShapePreview(true);
+        }
+
+        painter.restore();
     }
 
     painter.setOpacity(1.0);
@@ -1068,6 +1165,10 @@ double PixelCanvas::minimumScale() const {
 }
 
 void PixelCanvas::setTool(DrawTool tool) {
+    if (currentTool == DrawTool::BrokenLine && tool != DrawTool::BrokenLine && m_curveStage > 0) {
+        commitCurve();
+    }
+
     if (currentTool == DrawTool::Select && tool != DrawTool::Select) {
         if (isFloating) {
             commitFloatingImage();
@@ -1235,15 +1336,16 @@ void PixelCanvas::leaveEvent(QEvent *event) {
 
 void PixelCanvas::focusOutEvent(QFocusEvent *event) {
     isMouseOnCanvas = false;
-    if (isDrawing) {
+    if (m_curveStage > 0) {
         isDrawing = false;
+        commitCurve();
+    } else if (isDrawing) {
+        isDrawing = false;
+        m_isPreviewingShape = false;
         if (m_model && (currentTool == DrawTool::Pen ||
                         currentTool == DrawTool::Eraser ||
                         currentTool == DrawTool::Brush ||
-                        currentTool == DrawTool::Lighten ||
-                        currentTool == DrawTool::Line ||
-                        currentTool == DrawTool::Rectangle ||
-                        currentTool == DrawTool::Circle)) {
+                        currentTool == DrawTool::Lighten)) {
             m_model->saveHistoryStep(tempState);
             m_model->notifyImageChanged();
         }
@@ -1556,6 +1658,8 @@ void PixelCanvas::fitToScreen() {
 void PixelCanvas::resetToolState() {
     lastPoint = QPoint(-1, -1);
 
+    m_curveStage = 0;
+    m_isPreviewingShape = false;
     hasSelection = false;
     isFloating = false;
     m_liftedFromCurrentLayer = false;
@@ -1630,4 +1734,50 @@ bool PixelCanvas::isRotationHandleAtScreen(const QPoint &screenPos) const {
     const int rotY = qRound(selectionRect.top() * scaleFactor + offset.y()) - 18;
 
     return (screenPos - QPoint(cx, rotY)).manhattanLength() <= 8;
+}
+
+void PixelCanvas::drawBezierCurve(QImage &target, QPoint p0, QPoint p1, QPoint p2, QPoint p3, const QColor &color, int size) {
+    const double approxLen = QLineF(p0, p1).length() + QLineF(p1, p2).length() + QLineF(p2, p3).length();
+    const int stride = qMax(1, size / 4);
+    const int steps = qBound(16, int(approxLen / stride), 1500);
+
+    QPoint prevPt = p0;
+    for (int i = 1; i <= steps; ++i) {
+        const double t = double(i) / steps;
+        const double u = 1.0 - t;
+        const double tt = t * t;
+        const double uu = u * u;
+        const double uuu = uu * u;
+        const double ttt = tt * t;
+
+        const double x = uuu * p0.x() + 3.0 * uu * t * p1.x() + 3.0 * u * tt * p2.x() + ttt * p3.x();
+        const double y = uuu * p0.y() + 3.0 * uu * t * p1.y() + 3.0 * u * tt * p2.y() + ttt * p3.y();
+        const QPoint curPt(qRound(x), qRound(y));
+
+        if (curPt != prevPt) {
+            PaintTools::drawLine(target, prevPt, curPt, color, size);
+            prevPt = curPt;
+        }
+    }
+}
+
+void PixelCanvas::commitCurve() {
+    if (m_curveStage == 0 || !m_model) return;
+
+    QImage &layerImg = m_model->getActiveLayerImage();
+    drawBezierCurve(layerImg, m_curveP0, m_curveP1, m_curveP2, m_curveP3, m_activeDrawColor, brushSize);
+    if (m_verticalMirror) {
+        drawBezierCurve(layerImg,
+                        getMirroredPoint(m_curveP0),
+                        getMirroredPoint(m_curveP1),
+                        getMirroredPoint(m_curveP2),
+                        getMirroredPoint(m_curveP3),
+                        m_activeDrawColor, brushSize);
+    }
+
+    m_model->saveHistoryStep(tempState);
+    m_curveStage = 0;
+    m_isPreviewingShape = false;
+    m_model->notifyImageChanged();
+    update();
 }

@@ -117,17 +117,25 @@ void PaintTools::drawRect(QImage &image, const QPoint &start, const QPoint &end,
     p.drawRect(QRect(start, end).normalized());
 }
 
-void PaintTools::drawCircle(QImage &image, const QPoint &start, const QPoint &end, const QColor &color, int brushSize) {
-    QPainter p(&image);
-    p.setCompositionMode(QPainter::CompositionMode_Source);
-    p.setPen(QPen(color, brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+void PaintTools::drawCircle(QImage &img, QPoint p1, QPoint p2, const QColor &color, int size) {
+    QRectF rect = QRectF(QPointF(p1.x() + 0.5, p1.y() + 0.5),
+                         QPointF(p2.x() + 0.5, p2.y() + 0.5)).normalized();
+
+    if (rect.width() < 1.0 && rect.height() < 1.0) {
+        drawBrush(img, p1.x(), p1.y(), size, color);
+        return;
+    }
+
+    QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, false);
+    if (color == Qt::transparent) {
+        p.setCompositionMode(QPainter::CompositionMode_Source);
+    }
 
-    int dx = start.x() - end.x();
-    int dy = start.y() - end.y();
-    int radius = std::sqrt(dx * dx + dy * dy);
-
-    p.drawEllipse(start, radius, radius);
+    QPen pen(color, size, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(rect);
 }
 
 void PaintTools::lightenBrush(QImage &image, int centerX, int centerY, int brushSize, bool darken) {
