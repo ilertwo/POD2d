@@ -34,6 +34,7 @@ public:
     QRect getRotationHandleRect() const;
     void setEraserOnRightClick(bool rightEraser);
     void setPipetteOnRightClick(bool rightPipette);
+    bool isDrawingActive() const { return isDrawing; }
     DrawTool getCurrentTool() const;
     void liftSelectionToFloating();
     bool hasActiveSelection() const;
@@ -82,6 +83,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void leaveEvent(QEvent *event) override;
+    void focusOutEvent(QFocusEvent *event) override;
 
 private:
     // Internal helpers (hidden from other classes)
@@ -124,6 +126,7 @@ private:
     QPainterPath dragStartPath;
     bool m_verticalMirror = false;
     QPoint getMirroredPoint(const QPoint &pt) const;
+    QPointF m_smoothMidPoint;
 
     // Variables for highlighting
     QRect selectionRect;

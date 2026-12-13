@@ -404,7 +404,11 @@ void MainWindow::setupConnections() {
 
 void MainWindow::connectModelToLists() {
     connectMiniCanvas();
-    connect(projectModel, &ProjectModel::imageChanged, this, [this]() { ui->canvasWidget->update(); });
+    connect(projectModel, &ProjectModel::imageChanged, this, [this]() {
+        if (!ui->canvasWidget->isDrawingActive()) {
+            ui->canvasWidget->update();
+        }
+    });
     connect(projectModel, &ProjectModel::projectModified, fileController, &FileController::markModified);
 
     connect(projectModel, &ProjectModel::activeLayerChanged, this, [this]() {
@@ -424,7 +428,6 @@ void MainWindow::connectModelToLists() {
 
 void MainWindow::connectMiniCanvas() {
     QLabel* miniCanvas = ui->miniCanvasWidget;
-
     miniCanvas->setAlignment(Qt::AlignCenter);
 
     QImage initialImg = projectModel->applyBackground(projectModel->getPreviewImage());
@@ -435,15 +438,31 @@ void MainWindow::connectMiniCanvas() {
         );
     miniCanvas->setPixmap(initialPixmap);
 
-    connect(projectModel, &ProjectModel::imageChanged, this, [miniCanvas, this](const QImage &img) {
-        QImage bgImg = projectModel->applyBackground(img);
-        QPixmap pixmap = QPixmap::fromImage(bgImg).scaled(
-            miniCanvas->size(),
-            Qt::KeepAspectRatio,
-            Qt::FastTransformation
-            );
+    auto *miniMapTimer = new QTimer(this);
+    miniMapTimer->setSingleShot(true);
+    miniMapTimer->setInterval(120);
 
-        miniCanvas->setPixmap(pixmap);
+    connect(miniMapTimer, &QTimer::timeout, this, &MainWindow::refreshMiniMap);
+
+    connect(projectModel, &ProjectModel::imageChanged, this, [miniCanvas, miniMapTimer, this](const QImage &img) {
+        if (img.isNull()) return;
+
+        const qint64 pixelCount = qint64(img.width()) * img.height();
+        const bool isLargeCanvas = (pixelCount > 65536);
+
+        if (isLargeCanvas) {
+            if (!miniMapTimer->isActive()) {
+                miniMapTimer->start();
+            }
+        } else {
+            QImage bgImg = projectModel->applyBackground(img);
+            QPixmap pixmap = QPixmap::fromImage(bgImg).scaled(
+                miniCanvas->size(),
+                Qt::KeepAspectRatio,
+                Qt::FastTransformation
+                );
+            miniCanvas->setPixmap(pixmap);
+        }
     });
 }
 

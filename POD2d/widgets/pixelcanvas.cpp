@@ -3,6 +3,8 @@
 #include "textdialog.h"
 
 #include <QMouseEvent>
+#include <QFocusEvent>
+#include <QElapsedTimer>
 #include <QInputDialog>
 #include <QLineEdit>
 
@@ -11,6 +13,7 @@ constexpr int OVERSHOOT_MARGIN = 10;
 PixelCanvas::PixelCanvas(QWidget *parent) : QWidget(parent) {
     scaleFactor = 5.0;
     setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
 }
 
 void PixelCanvas::setModel(ProjectModel *model) {
@@ -18,6 +21,7 @@ void PixelCanvas::setModel(ProjectModel *model) {
 }
 
 void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
+    const QPoint prevMousePos = currentMousePos;
     currentMousePos = event->pos();
     isMouseOnCanvas = true;
 
@@ -26,11 +30,17 @@ void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
     QPoint currentPoint(x, y);
     emit cursorPositionChanged(x, y);
 
+    const QPoint prevPoint = lastPoint;
+
     if (!isDrawing) {
         if (currentTool == DrawTool::Brush ||
             currentTool == DrawTool::Eraser ||
             currentTool == DrawTool::Lighten) {
-            update();
+            const int cursorRad = qCeil((brushSize * scaleFactor) / 2.0) + 4;
+            QRect cursorDirty = QRect(prevMousePos, currentMousePos)
+                                    .normalized()
+                                    .adjusted(-cursorRad, -cursorRad, cursorRad, cursorRad);
+            update(cursorDirty);
         }
         return;
     }
@@ -216,6 +226,61 @@ void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
         }
     }
 
+    const bool isLargeCanvas = (qint64(canvasWidth) * canvasHeight > 65536);
+    QRect strokeBounds(prevPoint, currentPoint);
+
+    auto drawBresenhamSegment = [&](QPoint p0, QPoint p1, auto &&stampFunc) {
+        int x0 = p0.x();
+        int y0 = p0.y();
+        int x1 = p1.x();
+        int y1 = p1.y();
+
+        int dx = std::abs(x1 - x0);
+        int dy = std::abs(y1 - y0);
+        int sx = (x0 < x1) ? 1 : -1;
+        int sy = (y0 < y1) ? 1 : -1;
+        int err = dx - dy;
+
+        const int step = isLargeCanvas ? qMax(1, brushSize / 4) : 1;
+        int counter = 0;
+
+        while (true) {
+            if (counter == 0 || (x0 == x1 && y0 == y1)) {
+                stampFunc(x0, y0);
+            }
+            counter = (counter + 1) % step;
+
+            if (x0 == x1 && y0 == y1) break;
+            int e2 = 2 * err;
+            if (e2 > -dy) { err -= dy; x0 += sx; }
+            if (e2 < dx) { err += dx; y0 += sy; }
+        }
+    };
+
+    auto applySmoothStroke = [&](auto &&stampFunc) {
+        if (isLargeCanvas) {
+            const QPointF p0 = m_smoothMidPoint;
+            const QPointF p1 = lastPoint;
+            const QPointF p2 = (QPointF(lastPoint) + QPointF(currentPoint)) * 0.5;
+
+            strokeBounds = strokeBounds.united(QRect(p0.toPoint(), p2.toPoint()).normalized());
+
+            constexpr int segments = 8;
+            QPoint prevSeg = p0.toPoint();
+            for (int i = 1; i <= segments; ++i) {
+                const double t = double(i) / segments;
+                const double invT = 1.0 - t;
+                const QPointF pt = (invT * invT * p0) + (2.0 * invT * t * p1) + (t * t * p2);
+                const QPoint curSeg = pt.toPoint();
+                drawBresenhamSegment(prevSeg, curSeg, stampFunc);
+                prevSeg = curSeg;
+            }
+            m_smoothMidPoint = p2;
+        } else {
+            drawBresenhamSegment(lastPoint, currentPoint, stampFunc);
+        }
+    };
+
     switch (currentTool) {
     case DrawTool::Pen:
         break;
@@ -224,29 +289,12 @@ void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
     case DrawTool::Brush: {
         if (lastPoint == currentPoint) break;
 
-        int x0 = lastPoint.x();
-        int y0 = lastPoint.y();
-        int x1 = currentPoint.x();
-        int y1 = currentPoint.y();
-
-        int dx = std::abs(x1 - x0);
-        int dy = std::abs(y1 - y0);
-        int sx = (x0 < x1) ? 1 : -1;
-        int sy = (y0 < y1) ? 1 : -1;
-        int err = dx - dy;
-
-        while (true) {
-            PaintTools::drawBrush(layerImg, x0, y0, brushSize, drawColor);
-
+        applySmoothStroke([&](int px, int py) {
+            PaintTools::drawBrush(layerImg, px, py, brushSize, drawColor);
             if (m_verticalMirror) {
-                PaintTools::drawBrush(layerImg, canvasWidth - 1 - x0, y0, brushSize, drawColor);
+                PaintTools::drawBrush(layerImg, canvasWidth - 1 - px, py, brushSize, drawColor);
             }
-
-            if (x0 == x1 && y0 == y1) break;
-            int e2 = 2 * err;
-            if (e2 > -dy) { err -= dy; x0 += sx; }
-            if (e2 < dx) { err += dx; y0 += sy; }
-        }
+        });
 
         lastPoint = currentPoint;
         break;
@@ -255,34 +303,18 @@ void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
     case DrawTool::Lighten: {
         if (lastPoint == currentPoint) break;
 
-        bool isRightClick = (event->buttons() & Qt::RightButton);
-        int x0 = lastPoint.x();
-        int y0 = lastPoint.y();
-        int x1 = currentPoint.x();
-        int y1 = currentPoint.y();
-
-        int dx = std::abs(x1 - x0);
-        int dy = std::abs(y1 - y0);
-        int sx = (x0 < x1) ? 1 : -1;
-        int sy = (y0 < y1) ? 1 : -1;
-        int err = dx - dy;
-
-        while (true) {
-            PaintTools::lightenBrush(layerImg, x0, y0, brushSize, isRightClick);
-
+        const bool isRightClick = (event->buttons() & Qt::RightButton);
+        applySmoothStroke([&](int px, int py) {
+            PaintTools::lightenBrush(layerImg, px, py, brushSize, isRightClick);
             if (m_verticalMirror) {
-                PaintTools::lightenBrush(layerImg, canvasWidth - 1 - x0, y0, brushSize, isRightClick);
+                PaintTools::lightenBrush(layerImg, canvasWidth - 1 - px, py, brushSize, isRightClick);
             }
-
-            if (x0 == x1 && y0 == y1) break;
-            int e2 = 2 * err;
-            if (e2 > -dy) { err -= dy; x0 += sx; }
-            if (e2 < dx) { err += dx; y0 += sy; }
-        }
+        });
 
         lastPoint = currentPoint;
         break;
     }
+
     case DrawTool::Line:
         layerImg = tempState;
         PaintTools::drawLine(layerImg, startPoint, currentPoint, drawColor, brushSize);
@@ -311,7 +343,30 @@ void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
         break;
     }
 
-    update();
+    if (currentTool == DrawTool::Brush || currentTool == DrawTool::Eraser || currentTool == DrawTool::Lighten) {
+        const int margin = brushSize + 2;
+        QRect dirtyCanvas = strokeBounds.normalized().adjusted(-margin, -margin, margin, margin);
+
+        if (m_verticalMirror) {
+            QRect mirrorCanvas(canvasWidth - 1 - dirtyCanvas.right(), dirtyCanvas.top(), dirtyCanvas.width(), dirtyCanvas.height());
+            dirtyCanvas = dirtyCanvas.united(mirrorCanvas);
+        }
+
+        QRect dirtyScreen(
+            qFloor(dirtyCanvas.left() * scaleFactor + offset.x()) - 4,
+            qFloor(dirtyCanvas.top()  * scaleFactor + offset.y()) - 4,
+            qCeil(dirtyCanvas.width() * scaleFactor) + 8,
+            qCeil(dirtyCanvas.height() * scaleFactor) + 8
+            );
+
+        const int cursorRad = qCeil((brushSize * scaleFactor) / 2.0) + 4;
+        QRect cursorDirty = QRect(prevMousePos, currentMousePos).normalized().adjusted(-cursorRad, -cursorRad, cursorRad, cursorRad);
+
+        update(dirtyScreen.united(cursorDirty));
+    } else {
+        update();
+    }
+
     m_model->notifyImageChanged();
 }
 
@@ -512,6 +567,7 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
 
     if (currentTool == DrawTool::Brush || currentTool == DrawTool::Eraser) {
         lastPoint = currentPos;
+        m_smoothMidPoint = currentPos;
 
         PaintTools::drawBrush(layerImg, currentPos.x(), currentPos.y(), brushSize, replacementColor);
         if (m_verticalMirror) {
@@ -525,6 +581,7 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
 
     if (currentTool == DrawTool::Lighten) {
         lastPoint = currentPos;
+        m_smoothMidPoint = currentPos;
         bool isRightClick = (event->buttons() & Qt::RightButton);
 
         PaintTools::lightenBrush(layerImg, currentPos.x(), currentPos.y(), brushSize, isRightClick);
@@ -601,6 +658,47 @@ void PixelCanvas::mouseReleaseEvent(QMouseEvent *event) {
     }
 
     else if (m_model) {
+        if ((currentTool == DrawTool::Brush || currentTool == DrawTool::Eraser || currentTool == DrawTool::Lighten) &&
+            (qint64(canvasWidth) * canvasHeight > 65536)) {
+            QImage &layerImg = m_model->getActiveLayerImage();
+            QPoint p0 = m_smoothMidPoint.toPoint();
+            QPoint p1 = lastPoint;
+
+            int dx = std::abs(p1.x() - p0.x());
+            int dy = std::abs(p1.y() - p0.y());
+            int sx = (p0.x() < p1.x()) ? 1 : -1;
+            int sy = (p0.y() < p1.y()) ? 1 : -1;
+            int err = dx - dy;
+
+            const int step = qMax(1, brushSize / 4);
+            int counter = 0;
+
+            QColor drawColor = (currentTool == DrawTool::Eraser) ? Qt::transparent
+                                                                 : ((event->button() == Qt::RightButton && !m_eraserOnRightClick) ? secondaryColor : primaryColor);
+            if (!m_model->getIsRGB()) {
+                if (drawColor == m_monoColor) drawColor = Qt::white;
+                else if (drawColor == Qt::black) drawColor = Qt::transparent;
+            }
+            const bool isRightClick = (event->button() == Qt::RightButton);
+
+            while (true) {
+                if (counter == 0 || p0 == p1) {
+                    if (currentTool == DrawTool::Lighten) {
+                        PaintTools::lightenBrush(layerImg, p0.x(), p0.y(), brushSize, isRightClick);
+                        if (m_verticalMirror) PaintTools::lightenBrush(layerImg, canvasWidth - 1 - p0.x(), p0.y(), brushSize, isRightClick);
+                    } else {
+                        PaintTools::drawBrush(layerImg, p0.x(), p0.y(), brushSize, drawColor);
+                        if (m_verticalMirror) PaintTools::drawBrush(layerImg, canvasWidth - 1 - p0.x(), p0.y(), brushSize, drawColor);
+                    }
+                }
+                counter = (counter + 1) % step;
+                if (p0 == p1) break;
+                int e2 = 2 * err;
+                if (e2 > -dy) { err -= dy; p0.rx() += sx; }
+                if (e2 < dx)  { err += dx; p0.ry() += sy; }
+            }
+        }
+
         switch (currentTool) {
         case DrawTool::Pen:
         case DrawTool::Eraser:
@@ -608,8 +706,6 @@ void PixelCanvas::mouseReleaseEvent(QMouseEvent *event) {
         case DrawTool::Lighten:
         case DrawTool::Line:
         case DrawTool::Rectangle:
-            m_model->saveHistoryStep(tempState);
-            break;
         case DrawTool::Circle:
             m_model->saveHistoryStep(tempState);
             break;
@@ -621,6 +717,7 @@ void PixelCanvas::mouseReleaseEvent(QMouseEvent *event) {
 
     isDrawing = false;
     update();
+    m_model->notifyImageChanged();
 }
 
 void PixelCanvas::resizeEvent(QResizeEvent *event) {
@@ -1134,6 +1231,25 @@ void PixelCanvas::leaveEvent(QEvent *event) {
     QWidget::leaveEvent(event);
 
     emit cursorPositionChanged(-1, -1);
+}
+
+void PixelCanvas::focusOutEvent(QFocusEvent *event) {
+    isMouseOnCanvas = false;
+    if (isDrawing) {
+        isDrawing = false;
+        if (m_model && (currentTool == DrawTool::Pen ||
+                        currentTool == DrawTool::Eraser ||
+                        currentTool == DrawTool::Brush ||
+                        currentTool == DrawTool::Lighten ||
+                        currentTool == DrawTool::Line ||
+                        currentTool == DrawTool::Rectangle ||
+                        currentTool == DrawTool::Circle)) {
+            m_model->saveHistoryStep(tempState);
+            m_model->notifyImageChanged();
+        }
+    }
+    update();
+    QWidget::focusOutEvent(event);
 }
 
 void PixelCanvas::pasteToLayer() {
