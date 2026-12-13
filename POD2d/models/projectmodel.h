@@ -99,6 +99,7 @@ public:
     bool loadProjectData(const QByteArray &data);
     static bool decodeProjectData(const QByteArray &data, bool &isRGBOut, QList<QList<QImage>> &framesOut);
     bool applyLoadedData(bool isRGBIn, const QList<QList<QImage>> &framesData);
+    bool canUndo() const;
 
     // 6. ANIMATION AND UI
     bool isPlaying() const;

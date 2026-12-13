@@ -85,6 +85,14 @@ void updateDockTitleBars(QMainWindow *mw, const QList<QDockWidget*> &docks) {
     }
 }
 
+void updateZoomLabel(QStatusBar *bar, double scale) {
+    if (auto *lbl = bar->findChild<QLabel*>("lbl_Zoom")) {
+        const double pct = scale * 100.0;
+        const int digits = pct < 1.0 ? 2 : (pct < 10.0 ? 1 : 0);   // 0.35 %, 7.5 %, 120 %
+        lbl->setText(QObject::tr("Zoom: %1%").arg(pct, 0, 'f', digits));
+    }
+}
+
 struct TabDragState {
     QPointer<QDockWidget> pressDock;
     QPoint                pressPos;
@@ -151,6 +159,7 @@ void MainWindow::refreshMiniMap() {
 
 void MainWindow::setupStatusBar() {
     ui->statusbar->setSizeGripEnabled(false);
+
     ui->statusbar->addWidget(ui->lbl_Position);
 
     auto *sep = new QFrame(this);
@@ -160,6 +169,22 @@ void MainWindow::setupStatusBar() {
     ui->statusbar->addWidget(sep);
 
     ui->statusbar->addWidget(ui->lbl_WidthHeight);
+
+    auto *sepZoom = new QFrame(this);
+    sepZoom->setObjectName("statusSep");
+    sepZoom->setFrameShape(QFrame::VLine);
+    sepZoom->setFixedHeight(14);
+    ui->statusbar->addWidget(sepZoom);
+
+    auto *lblZoom = new QLabel(this);
+    lblZoom->setObjectName("lbl_Zoom");
+    lblZoom->setMinimumWidth(100);
+    ui->statusbar->addWidget(lblZoom);
+
+    updateZoomLabel(ui->statusbar, ui->canvasWidget->getZoom());
+    connect(ui->canvasWidget, &PixelCanvas::zoomChanged, this, [this](double s) {
+        updateZoomLabel(ui->statusbar, s);
+    });
 
     ui->lbl_BrushSizeTitle->setText(tr("Brush size: %1").arg(ui->slider_BrushSize->value()));
     connect(ui->slider_BrushSize, &QSlider::valueChanged, this, [this](int v) {
@@ -250,6 +275,13 @@ void MainWindow::updateLayersOrientation() {
         b->setMinimumSize(30, horizontal ? 24 : 40);
         b->setMaximumSize(QWIDGETSIZE_MAX, horizontal ? QWIDGETSIZE_MAX : 40);
     }
+}
+
+void MainWindow::updateUndoState() {
+    const bool enabled = (projectModel && projectModel->canUndo())
+    || (ui->canvasWidget && ui->canvasWidget->hasFloatingImage());
+    ui->btn_Undo->setEnabled(enabled);
+    ui->act_Undo->setEnabled(enabled);
 }
 
 void MainWindow::snapToolsWidth() {
@@ -428,17 +460,11 @@ void MainWindow::connectEditorControls() {
     connect(ui->btn_Undo,  &QPushButton::clicked, this, &MainWindow::undo);
     connect(ui->btn_Redo,  &QPushButton::clicked, this, &MainWindow::redo);
 
-    connect(projectModel, &ProjectModel::canUndoChanged, this, [this](bool can) {
-        QTimer::singleShot(0, this, [this, can]() {
-            ui->btn_Undo->setEnabled(can);
-            ui->act_Undo->setEnabled(can);
-        });
-    });
+    connect(projectModel, &ProjectModel::canUndoChanged, this, &MainWindow::updateUndoState);
+    connect(ui->canvasWidget, &PixelCanvas::floatingStateChanged, this, &MainWindow::updateUndoState);
     connect(projectModel, &ProjectModel::canRedoChanged, this, [this](bool can) {
-        QTimer::singleShot(0, this, [this, can]() {
-            ui->btn_Redo->setEnabled(can);
-            ui->act_Redo->setEnabled(can);
-        });
+        ui->btn_Redo->setEnabled(can);
+        ui->act_Redo->setEnabled(can);
     });
 
     connect(ui->btn_AddLayer,    &QPushButton::clicked, projectModel, &ProjectModel::addLayer);
@@ -1239,6 +1265,11 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
 // Group C: Editor Controls & Tools
 // ====================================
 void MainWindow::undo() {
+    static bool inUndo = false;
+    if (inUndo) return;
+    inUndo = true;
+    QTimer::singleShot(0, this, []() { inUndo = false; });
+
     if (ui->canvasWidget->hasFloatingImage()) {
         ui->canvasWidget->cancelFloatingSelection();
         return;
@@ -1248,11 +1279,16 @@ void MainWindow::undo() {
     ui->canvasWidget->resetLastPoint();
     ui->canvasWidget->update();
 }
+
 void MainWindow::redo() {
+    static bool inRedo = false;
+    if (inRedo) return;
+    inRedo = true;
+    QTimer::singleShot(0, this, []() { inRedo = false; });
+
     projectModel->redo();
     ui->canvasWidget->update();
 }
-
 void MainWindow::clear() {
     if (ui->canvasWidget->hasActiveSelection()) {
         ui->canvasWidget->clearSelectionContent();

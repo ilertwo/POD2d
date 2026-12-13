@@ -28,6 +28,7 @@ public:
     void setTool(DrawTool tool);
     void setBrushSize(int size);
     void setZoom(double scale);
+    double getZoom() const { return scaleFactor; }
     void setCanvasSize(int width, int height);
     int getBrushSize() const;
     QRect getRotationHandleRect() const;
@@ -63,9 +64,14 @@ public:
     void setVerticalMirror(bool enabled);
     void toggleCenterView();
 
+    HandleType getHandleAtScreen(const QPoint &screenPos) const;
+    bool isRotationHandleAtScreen(const QPoint &screenPos) const;
+
 signals:
     void colorPicked(const QColor &color, bool isPrimary);
     void cursorPositionChanged(int x, int y);
+    void zoomChanged(double scale);
+    void floatingStateChanged(bool floating);
 
 protected:
     // Qt Events
@@ -81,6 +87,7 @@ private:
     // Internal helpers (hidden from other classes)
     HandleType getHandleAt(const QPoint& pos);
     void clampOffset();
+    double minimumScale() const;
 
     // State data
     ProjectModel *m_model = nullptr;
@@ -105,7 +112,7 @@ private:
     QString m_bgStyle = "Checkerboard";
 
     QPointF savedOffset;
-    int savedScaleFactor = 1;
+    double savedScaleFactor = 1.0;
     bool isViewCentered = false;
 
     // Drawing supplies

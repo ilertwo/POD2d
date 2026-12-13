@@ -63,6 +63,7 @@ private slots:
     void updateUiStates();
     void updateFramesOrientation();
     void updateLayersOrientation();
+    void updateUndoState();
     void refreshMiniMap();
     void snapToolsWidth();
 

@@ -253,11 +253,34 @@ void PixelCanvas::mouseMoveEvent(QMouseEvent *event) {
     }
 
     case DrawTool::Lighten: {
+        if (lastPoint == currentPoint) break;
+
         bool isRightClick = (event->buttons() & Qt::RightButton);
-        PaintTools::lightenBrush(layerImg, x, y, brushSize, isRightClick);
-        if (m_verticalMirror) {
-            PaintTools::lightenBrush(layerImg, canvasWidth - 1 - x, y, brushSize, isRightClick);
+        int x0 = lastPoint.x();
+        int y0 = lastPoint.y();
+        int x1 = currentPoint.x();
+        int y1 = currentPoint.y();
+
+        int dx = std::abs(x1 - x0);
+        int dy = std::abs(y1 - y0);
+        int sx = (x0 < x1) ? 1 : -1;
+        int sy = (y0 < y1) ? 1 : -1;
+        int err = dx - dy;
+
+        while (true) {
+            PaintTools::lightenBrush(layerImg, x0, y0, brushSize, isRightClick);
+
+            if (m_verticalMirror) {
+                PaintTools::lightenBrush(layerImg, canvasWidth - 1 - x0, y0, brushSize, isRightClick);
+            }
+
+            if (x0 == x1 && y0 == y1) break;
+            int e2 = 2 * err;
+            if (e2 > -dy) { err -= dy; x0 += sx; }
+            if (e2 < dx) { err += dx; y0 += sy; }
         }
+
+        lastPoint = currentPoint;
         break;
     }
     case DrawTool::Line:
@@ -335,7 +358,7 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
     }
 
     if (currentTool == DrawTool::Select) {
-        if (isFloating && getRotationHandleRect().adjusted(-2, -2, 2, 2).contains(currentPos)) {
+        if (isRotationHandleAtScreen(event->pos())) {
             isRotating = true;
             isDrawing = true;
             if (originalFloatingImage.isNull()) {
@@ -344,7 +367,7 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
             return;
         }
 
-        activeHandle = getHandleAt(currentPos);
+        activeHandle = getHandleAtScreen(event->pos());
         if (activeHandle != HandleType::None) {
             if (!isFloating) {
                 liftSelectionToFloating();
@@ -356,6 +379,12 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
         } else {
             if (isFloating) {
                 commitFloatingImage();
+                hasSelection = false;
+                selectionRect = QRect();
+                selectionPath = QPainterPath();
+                isDrawing = false;
+                update();
+                return;
             }
             hasSelection = true;
             isFloating = false;
@@ -494,6 +523,20 @@ void PixelCanvas::mousePressEvent(QMouseEvent *event) {
         return;
     }
 
+    if (currentTool == DrawTool::Lighten) {
+        lastPoint = currentPos;
+        bool isRightClick = (event->buttons() & Qt::RightButton);
+
+        PaintTools::lightenBrush(layerImg, currentPos.x(), currentPos.y(), brushSize, isRightClick);
+        if (m_verticalMirror) {
+            PaintTools::lightenBrush(layerImg, canvasWidth - 1 - currentPos.x(), currentPos.y(), brushSize, isRightClick);
+        }
+
+        m_model->notifyImageChanged();
+        update();
+        return;
+    }
+
     lastPoint = currentPos;
     mouseMoveEvent(event);
 }
@@ -522,8 +565,11 @@ void PixelCanvas::mouseReleaseEvent(QMouseEvent *event) {
         isDrawing = false;
 
         selectionRect = selectionRect.normalized();
-        if (selectionRect.isEmpty()) {
+        if (selectionRect.width() <= 1 && selectionRect.height() <= 1 &&
+            QPoint((event->pos().x() - offset.x()) / scaleFactor,
+                   (event->pos().y() - offset.y()) / scaleFactor) == dragStartMousePos) {
             hasSelection = false;
+            selectionRect = QRect();
         } else if (!isFloating) {
             liftSelectionToFloating();
         }
@@ -559,6 +605,7 @@ void PixelCanvas::mouseReleaseEvent(QMouseEvent *event) {
         case DrawTool::Pen:
         case DrawTool::Eraser:
         case DrawTool::Brush:
+        case DrawTool::Lighten:
         case DrawTool::Line:
         case DrawTool::Rectangle:
             m_model->saveHistoryStep(tempState);
@@ -603,8 +650,8 @@ void PixelCanvas::resizeEvent(QResizeEvent *event) {
 void PixelCanvas::paintEvent(QPaintEvent *event) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, false);
-    painter.save();
 
+    painter.save();
     painter.translate(offset);
     painter.scale(scaleFactor, scaleFactor);
 
@@ -620,23 +667,42 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
     if (!visible.isEmpty()) {
         if (m_bgStyle == "Solid Black") {
             painter.fillRect(visible, Qt::black);
-        }
-        else if (m_bgStyle == "Solid White") {
+        } else if (m_bgStyle == "Solid White") {
             painter.fillRect(visible, Qt::white);
-        }
-        else {
-            const int checkerSize = 4;
-            const int x0 = (visible.left() / checkerSize) * checkerSize;
-            const int y0 = (visible.top()  / checkerSize) * checkerSize;
-            for (int y = y0; y <= visible.bottom(); y += checkerSize) {
-                for (int x = x0; x <= visible.right(); x += checkerSize) {
-                    const QColor color = ((x / checkerSize + y / checkerSize) % 2 == 0)
-                    ? QColor(150, 150, 150)
-                    : QColor(100, 100, 100);
-                    const int w = qMin(checkerSize, canvasWidth - x);
-                    const int h = qMin(checkerSize, canvasHeight - y);
-                    painter.fillRect(x, y, w, h, color);
-                }
+        } else {
+            static const QBrush checkerBrush = []() {
+                constexpr int cell = 8;
+                QPixmap tile(cell * 2, cell * 2);
+                tile.fill(QColor(100, 100, 100));
+                QPainter q(&tile);
+                q.fillRect(0,    0,    cell, cell, QColor(150, 150, 150));
+                q.fillRect(cell, cell, cell, cell, QColor(150, 150, 150));
+                return QBrush(tile);
+            }();
+
+            if (scaleFactor >= 4.0) {
+                static const QBrush pixelCheckerBrush = []() {
+                    QPixmap tile(2, 2);
+                    tile.fill(QColor(100, 100, 100));
+                    QPainter q(&tile);
+                    q.fillRect(0, 0, 1, 1, QColor(150, 150, 150));
+                    q.fillRect(1, 1, 1, 1, QColor(150, 150, 150));
+                    return QBrush(tile);
+                }();
+                painter.fillRect(visible, pixelCheckerBrush);
+            } else {
+                const QRectF screenVisible(
+                    visible.left()   * scaleFactor + offset.x(),
+                    visible.top()    * scaleFactor + offset.y(),
+                    visible.width()  * scaleFactor,
+                    visible.height() * scaleFactor
+                    );
+
+                painter.save();
+                painter.resetTransform();
+                painter.setBrushOrigin(QPointF(offset.x(), offset.y()));
+                painter.fillRect(screenVisible, checkerBrush);
+                painter.restore();
             }
         }
 
@@ -660,16 +726,32 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
                 if (srcRect.isEmpty()) continue;
 
                 if (recolorMono) {
-                    QImage part = src.copy(srcRect).convertToFormat(QImage::Format_ARGB32);
                     const QRgb whiteRgb  = qRgba(255, 255, 255, 255);
                     const QRgb targetRgb = m_monoColor.rgba();
+                    const bool zoomedOut = scaleFactor < 1.0;
+
+                    QImage part;
+                    if (zoomedOut) {
+                        const QSize dst(qMax(1, qRound(srcRect.width()  * scaleFactor)),
+                                        qMax(1, qRound(srcRect.height() * scaleFactor)));
+                        part = QImage(dst, QImage::Format_ARGB32);
+                        part.fill(Qt::transparent);
+                        QPainter sp(&part);
+                        sp.drawImage(QRect(QPoint(0, 0), dst), src, srcRect);
+                        sp.end();
+                    } else {
+                        part = src.copy(srcRect).convertToFormat(QImage::Format_ARGB32);
+                    }
+
                     for (int y = 0; y < part.height(); ++y) {
                         QRgb *line = reinterpret_cast<QRgb*>(part.scanLine(y));
                         for (int x = 0; x < part.width(); ++x) {
                             if (line[x] == whiteRgb) line[x] = targetRgb;
                         }
                     }
-                    painter.drawImage(srcRect.topLeft(), part);
+
+                    if (zoomedOut) painter.drawImage(QRect(srcRect.topLeft(), srcRect.size()), part);
+                    else           painter.drawImage(srcRect.topLeft(), part);
                 } else {
                     painter.drawImage(srcRect.topLeft(), src, srcRect);
                 }
@@ -701,17 +783,6 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
             }
 
             painter.drawImage(selectionRect.topLeft(), floatingToDraw);
-
-            QRect rotRect = getRotationHandleRect();
-            int centerX = rotRect.x() + 1;
-
-            int legY = rotRect.bottom() + 1;
-            int legHeight = selectionRect.top() - legY;
-            if (legHeight > 0) {
-                painter.fillRect(centerX, legY, 1, legHeight, QColor(139, 0, 0, 150));
-            }
-            painter.fillRect(rotRect, QColor(139, 0, 0));
-            painter.fillRect(centerX, rotRect.y() + 1, 1, 1, Qt::black);
         }
 
         QVector<qreal> dashes;
@@ -731,21 +802,6 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
         }
 
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-
-        if (!selectionRect.isEmpty()) {
-            const int hs = 1;
-            const QSize handleSize(hs * 2 + 1, hs * 2 + 1);
-
-            const QPoint corners[4] = {
-                selectionRect.topLeft(), selectionRect.topRight(),
-                selectionRect.bottomLeft(), selectionRect.bottomRight()
-            };
-
-            for (int i = 0; i < 4; ++i) {
-                painter.fillRect(QRect(corners[i] - QPoint(hs, hs), handleSize), QColor(139, 0, 0));
-                painter.fillRect(QRect(corners[i], QSize(1, 1)), Qt::black);
-            }
-        }
         painter.setClipping(false);
     }
 
@@ -769,7 +825,48 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
 
     painter.restore();
 
-    if (isMouseOnCanvas && (currentTool == DrawTool::Brush || currentTool == DrawTool::Eraser || currentTool == DrawTool::Lighten) && brushSize > 0) {
+    if (hasSelection && !selectionRect.isEmpty()) {
+        auto toScreen = [this](const QPointF &pt) {
+            return QPointF(pt.x() * scaleFactor + offset.x(),
+                           pt.y() * scaleFactor + offset.y());
+        };
+
+        const QRectF scrRect(toScreen(selectionRect.topLeft()),
+                             toScreen(selectionRect.bottomRight() + QPoint(1, 1)));
+
+        const int halfSize = 4;
+        const QPointF corners[4] = {
+            scrRect.topLeft(), scrRect.topRight(),
+            scrRect.bottomLeft(), scrRect.bottomRight()
+        };
+
+        for (const QPointF &c : corners) {
+            QRect r(qRound(c.x()) - halfSize, qRound(c.y()) - halfSize,
+                    halfSize * 2 + 1, halfSize * 2 + 1);
+            painter.fillRect(r, QColor(180, 0, 0));
+            painter.setPen(Qt::white);
+            painter.drawRect(r);
+        }
+
+        if (isFloating) {
+            const int cx = qRound(scrRect.center().x());
+            const int topY = qRound(scrRect.top());
+            const int rotY = topY - 18;
+
+            painter.setPen(QPen(QColor(180, 0, 0), 2));
+            painter.drawLine(cx, topY, cx, rotY);
+
+            QRect rotR(cx - halfSize, rotY - halfSize,
+                       halfSize * 2 + 1, halfSize * 2 + 1);
+            painter.fillRect(rotR, QColor(180, 0, 0));
+            painter.setPen(Qt::white);
+            painter.drawRect(rotR);
+        }
+    }
+
+    if (isMouseOnCanvas &&
+        (currentTool == DrawTool::Brush || currentTool == DrawTool::Eraser || currentTool == DrawTool::Lighten) &&
+        brushSize > 0) {
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         if (currentTool == DrawTool::Lighten) {
@@ -798,7 +895,7 @@ void PixelCanvas::wheelEvent(QWheelEvent *event) {
             scaleFactor /= zoomStep;
         }
 
-        scaleFactor = qBound(1.0, scaleFactor, 40.0);
+        scaleFactor = qBound(minimumScale(), scaleFactor, 40.0);
 
         if (qFuzzyCompare(scaleFactor, oldScale)) return;
 
@@ -808,6 +905,7 @@ void PixelCanvas::wheelEvent(QWheelEvent *event) {
 
         clampOffset();
         update();
+        emit zoomChanged(scaleFactor);
     }
     else {
         const QPoint numPixels = event->pixelDelta();
@@ -827,18 +925,19 @@ void PixelCanvas::wheelEvent(QWheelEvent *event) {
 }
 
 void PixelCanvas::setZoom(double newScale) {
-    double clampedScale = qBound(1.0, newScale, 40.0);
+    double clampedScale = qBound(minimumScale(), newScale, 40.0);
 
-    if (qAbs(clampedScale - scaleFactor) < 0.001) return;
+    if (qAbs(clampedScale - scaleFactor) < 1e-9) return;
 
     QPointF screenCenter = rect().center();
     QPointF canvasCenter = (screenCenter - offset) / scaleFactor;
 
     scaleFactor = clampedScale;
-    offset = (screenCenter - (canvasCenter * scaleFactor)).toPoint();
+    offset = screenCenter - (canvasCenter * scaleFactor);
 
     clampOffset();
     update();
+    emit zoomChanged(scaleFactor);
 }
 
 void PixelCanvas::clampOffset() {
@@ -856,6 +955,15 @@ void PixelCanvas::clampOffset() {
 
     offset.setX(qBound(minX, offset.x(), maxX));
     offset.setY(qBound(minY, offset.y(), maxY));
+}
+
+double PixelCanvas::minimumScale() const {
+    if (canvasWidth <= 0 || canvasHeight <= 0 || width() <= 0 || height() <= 0)
+        return 1.0;
+
+    const double fit = qMin(double(width())  / canvasWidth,
+                            double(height()) / canvasHeight);
+    return qBound(0.0005, fit * 0.8, 1.0);
 }
 
 void PixelCanvas::setTool(DrawTool tool) {
@@ -930,17 +1038,18 @@ void PixelCanvas::commitFloatingImage() {
     originalFloatingImage = QImage();
     floatingImage = QImage();
 
-    if (m_returnSelectionTool != DrawTool::Select) {
+    /*if (m_returnSelectionTool != DrawTool::Select) {
         DrawTool prevTool = m_returnSelectionTool;
         m_returnSelectionTool = DrawTool::Select;
         currentTool = prevTool;
-    }
+    }*/
     if (m_hasReturnSelectionTool) {
         m_hasReturnSelectionTool = false;
         currentTool = m_returnSelectionTool;
     }
     update();
     m_model->notifyImageChanged();
+    emit floatingStateChanged(false);
 }
 
 void PixelCanvas::setPrimaryColor(const QColor &color) {
@@ -1038,6 +1147,8 @@ void PixelCanvas::pasteToLayer() {
     floatingImage = clip.convertToFormat(QImage::Format_ARGB32);
     originalFloatingImage = floatingImage.copy();
     isFloating = true;
+    m_liftedFromCurrentLayer = false;
+    m_preLiftLayerState = QImage();
     hasSelection = true;
     isRotating = false;
     activeHandle = HandleType::None;
@@ -1047,6 +1158,7 @@ void PixelCanvas::pasteToLayer() {
     dragStartRect = selectionRect;
 
     update();
+    emit floatingStateChanged(true);
 }
 
 void PixelCanvas::copyLayer() {
@@ -1085,13 +1197,24 @@ void PixelCanvas::cutLayer() {
     copyLayer();
 
     if (isFloating) {
+        if (m_liftedFromCurrentLayer && !m_preLiftLayerState.isNull()) {
+            m_model->saveHistoryStep(m_preLiftLayerState);
+        }
         isFloating = false;
         hasSelection = false;
+        m_liftedFromCurrentLayer = false;
+        m_preLiftLayerState = QImage();
         selectionRect = QRect();
         selectionPath = QPainterPath();
         floatingImage = QImage();
         originalFloatingImage = QImage();
+        if (m_hasReturnSelectionTool) {
+            m_hasReturnSelectionTool = false;
+            currentTool = m_returnSelectionTool;
+        }
+        m_model->notifyImageChanged();
         update();
+        emit floatingStateChanged(false);
         return;
     }
 
@@ -1160,7 +1283,7 @@ void PixelCanvas::liftSelectionToFloating() {
     QImage &layer = m_model->getActiveLayerImage();
     m_preLiftLayerState = layer.copy();
     m_liftedFromCurrentLayer = true;
-    QImage previousState = layer.copy();
+    //QImage previousState = layer.copy();
 
     QImage lifted(boundedRect.size(), QImage::Format_ARGB32);
     lifted.fill(Qt::transparent);
@@ -1187,7 +1310,7 @@ void PixelCanvas::liftSelectionToFloating() {
     }
     clearPainter.end();
 
-    m_model->saveHistoryStep(previousState);
+    //m_model->saveHistoryStep(previousState);
 
     selectionRect = boundedRect;
     floatingImage = lifted;
@@ -1196,6 +1319,7 @@ void PixelCanvas::liftSelectionToFloating() {
 
     m_model->notifyImageChanged();
     update();
+    emit floatingStateChanged(true);
 }
 
 bool PixelCanvas::hasActiveSelection() const {
@@ -1222,13 +1346,24 @@ void PixelCanvas::clearSelectionContent() {
     if (!m_model || !hasSelection) return;
 
     if (isFloating) {
+        if (m_liftedFromCurrentLayer && !m_preLiftLayerState.isNull()) {
+            m_model->saveHistoryStep(m_preLiftLayerState);
+        }
         isFloating = false;
         hasSelection = false;
-        originalFloatingImage = QImage();
-        floatingImage = QImage();
+        m_liftedFromCurrentLayer = false;
+        m_preLiftLayerState = QImage();
         selectionRect = QRect();
         selectionPath = QPainterPath();
+        floatingImage = QImage();
+        originalFloatingImage = QImage();
+        if (m_hasReturnSelectionTool) {
+            m_hasReturnSelectionTool = false;
+            currentTool = m_returnSelectionTool;
+        }
+        m_model->notifyImageChanged();
         update();
+        emit floatingStateChanged(false);
         return;
     }
 
@@ -1275,6 +1410,7 @@ void PixelCanvas::cancelFloatingSelection() {
     originalFloatingImage = QImage();
     floatingImage = QImage();
     update();
+    emit floatingStateChanged(false);
 }
 
 void PixelCanvas::fitToScreen() {
@@ -1283,7 +1419,7 @@ void PixelCanvas::fitToScreen() {
     double scaleX = (this->width() * 0.85) / canvasWidthDouble;
     double scaleY = (this->height() * 0.85) / canvasHeightDouble;
 
-    scaleFactor = qBound(1.0, qMin(scaleX, scaleY), 40.0);
+    scaleFactor = qBound(minimumScale(), qMin(scaleX, scaleY), 40.0);
 
     const double canvasPhysicalWidth = canvasWidthDouble * scaleFactor;
     const double canvasPhysicalHeight = canvasHeightDouble * scaleFactor;
@@ -1294,6 +1430,7 @@ void PixelCanvas::fitToScreen() {
     offset = QPointF(offsetX, offsetY);
 
     update();
+    emit zoomChanged(scaleFactor);
 }
 
 void PixelCanvas::resetToolState() {
@@ -1301,10 +1438,14 @@ void PixelCanvas::resetToolState() {
 
     hasSelection = false;
     isFloating = false;
+    m_liftedFromCurrentLayer = false;
+    m_preLiftLayerState = QImage();
+    originalFloatingImage = QImage();
     selectionRect = QRect();
     selectionPath = QPainterPath();
     floatingImage = QImage();
     m_hasReturnSelectionTool = false;
+    emit floatingStateChanged(false);
 }
 
 void PixelCanvas::setCanvasSize(int width, int height) {
@@ -1328,6 +1469,7 @@ void PixelCanvas::toggleCenterView() {
         offset = savedOffset;
         scaleFactor = savedScaleFactor;
         isViewCentered = false;
+        emit zoomChanged(scaleFactor);
     } else {
         savedOffset = offset;
         savedScaleFactor = scaleFactor;
@@ -1337,4 +1479,35 @@ void PixelCanvas::toggleCenterView() {
         isViewCentered = true;
     }
     update();
+}
+
+HandleType PixelCanvas::getHandleAtScreen(const QPoint &screenPos) const {
+    if (!hasSelection || selectionRect.isEmpty()) return HandleType::None;
+
+    auto toScreen = [this](const QPointF &pt) {
+        return QPoint(qRound(pt.x() * scaleFactor + offset.x()),
+                      qRound(pt.y() * scaleFactor + offset.y()));
+    };
+
+    const QRect scrRect(toScreen(selectionRect.topLeft()),
+                        toScreen(selectionRect.bottomRight() + QPoint(1, 1)));
+    const int tol = 7;
+
+    if ((screenPos - scrRect.topLeft()).manhattanLength() <= tol)     return HandleType::TopLeft;
+    if ((screenPos - scrRect.topRight()).manhattanLength() <= tol)    return HandleType::TopRight;
+    if ((screenPos - scrRect.bottomLeft()).manhattanLength() <= tol)  return HandleType::BottomLeft;
+    if ((screenPos - scrRect.bottomRight()).manhattanLength() <= tol) return HandleType::BottomRight;
+
+    if (scrRect.contains(screenPos)) return HandleType::Move;
+
+    return HandleType::None;
+}
+
+bool PixelCanvas::isRotationHandleAtScreen(const QPoint &screenPos) const {
+    if (!isFloating || selectionRect.isEmpty()) return false;
+
+    const int cx = qRound((selectionRect.left() + (selectionRect.width()) / 2.0) * scaleFactor + offset.x());
+    const int rotY = qRound(selectionRect.top() * scaleFactor + offset.y()) - 18;
+
+    return (screenPos - QPoint(cx, rotY)).manhattanLength() <= 8;
 }

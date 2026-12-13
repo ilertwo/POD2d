@@ -804,6 +804,10 @@ bool ProjectModel::applyLoadedData(bool isRGBIn, const QList<QList<QImage>> &loa
     return true;
 }
 
+bool ProjectModel::canUndo() const {
+    return historyIndex >= 0;
+}
+
 bool ProjectModel::loadProjectData(const QByteArray &data) {
     bool rgb = false;
     QList<QList<QImage>> loaded;
