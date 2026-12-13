@@ -630,10 +630,10 @@ void MainWindow::connectFileActions() {
         if (maybeSave()) fileController->openProject();
     });
     connect(ui->act_ImportCArray, &QAction::triggered, this, [this]() {
-        if (maybeSave()) fileController->actionImportCArray();
+        fileController->actionImportCArray();
     });
     connect(ui->act_ImportPNG, &QAction::triggered, this, [this]() {
-        if (maybeSave()) fileController->actionImportPng();
+        fileController->actionImportPng();
     });
 
     connect(ui->act_Save, &QAction::triggered, fileController, &FileController::saveProject);
@@ -801,7 +801,7 @@ void MainWindow::openFile(const QString &filePath) {
         filePath.endsWith(".gif", Qt::CaseInsensitive)) {
         fileController->openPngAsProject(filePath);
     } else if (filePath.endsWith(".pod2d", Qt::CaseInsensitive)) {
-        fileController->loadProjectFromFile(filePath);
+        if (maybeSave()) fileController->loadProjectFromFile(filePath);
     }
 }
 

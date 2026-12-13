@@ -670,27 +670,31 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
         } else if (m_bgStyle == "Solid White") {
             painter.fillRect(visible, Qt::white);
         } else {
-            static const QBrush checkerBrush = []() {
-                constexpr int cell = 8;
-                QPixmap tile(cell * 2, cell * 2);
-                tile.fill(QColor(100, 100, 100));
-                QPainter q(&tile);
-                q.fillRect(0,    0,    cell, cell, QColor(150, 150, 150));
-                q.fillRect(cell, cell, cell, cell, QColor(150, 150, 150));
-                return QBrush(tile);
-            }();
-
-            if (scaleFactor >= 4.0) {
-                static const QBrush pixelCheckerBrush = []() {
-                    QPixmap tile(2, 2);
+            if (scaleFactor >= 2.0) {
+                // При наближенні: шахматка прив'язана до сітки пікселів полотна,
+                // але клітинка має розмір 4x4 (або 8x8) пікселі полотна, а не 1x1
+                static const QBrush canvasCheckerBrush = []() {
+                    constexpr int cell = 4; // зміни на 8, якщо хочеш ще більші квадрати
+                    QPixmap tile(cell * 2, cell * 2);
                     tile.fill(QColor(100, 100, 100));
                     QPainter q(&tile);
-                    q.fillRect(0, 0, 1, 1, QColor(150, 150, 150));
-                    q.fillRect(1, 1, 1, 1, QColor(150, 150, 150));
+                    q.fillRect(0,    0,    cell, cell, QColor(150, 150, 150));
+                    q.fillRect(cell, cell, cell, cell, QColor(150, 150, 150));
                     return QBrush(tile);
                 }();
-                painter.fillRect(visible, pixelCheckerBrush);
+                painter.fillRect(visible, canvasCheckerBrush);
             } else {
+                // При віддаленні (малий зум): екранна шахматка 8x8 px (як раніше)
+                static const QBrush screenCheckerBrush = []() {
+                    constexpr int cell = 8;
+                    QPixmap tile(cell * 2, cell * 2);
+                    tile.fill(QColor(100, 100, 100));
+                    QPainter q(&tile);
+                    q.fillRect(0,    0,    cell, cell, QColor(150, 150, 150));
+                    q.fillRect(cell, cell, cell, cell, QColor(150, 150, 150));
+                    return QBrush(tile);
+                }();
+
                 const QRectF screenVisible(
                     visible.left()   * scaleFactor + offset.x(),
                     visible.top()    * scaleFactor + offset.y(),
@@ -701,7 +705,7 @@ void PixelCanvas::paintEvent(QPaintEvent *event) {
                 painter.save();
                 painter.resetTransform();
                 painter.setBrushOrigin(QPointF(offset.x(), offset.y()));
-                painter.fillRect(screenVisible, checkerBrush);
+                painter.fillRect(screenVisible, screenCheckerBrush);
                 painter.restore();
             }
         }
